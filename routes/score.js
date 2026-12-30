@@ -594,6 +594,8 @@ router.put("/batch", async (req, res, next) => {
     const tourCache = {};
     const namesCache = {};
     const regCache = {};
+    const rosterCache = {};
+    const dayCache = {};
     const touched = {};
     const accepted = [];
     const rejected = [];
@@ -633,6 +635,50 @@ router.put("/batch", async (req, res, next) => {
 
         if (!(await canScore(req.userId, match, tournament))) {
           rejected.push({ ...w, reason: "forbidden" });
+          continue;
+        }
+
+        // Gross writes ride the same outbox: { matchId, hole, rosterEntryId, gross, clientTs }
+        const isGross = w.rosterEntryId !== undefined;
+        if (isGross) {
+          const sideIds = [...(match.side_a || []), ...(match.side_b || [])].map(String);
+          if (!sideIds.includes(String(w.rosterEntryId))) { rejected.push({ ...w, reason: "not in match" }); continue; }
+          if (!namesCache[tournament.id]) namesCache[tournament.id] = await loadNamesById(tournament.id);
+          if (!rosterCache[tournament.id]) rosterCache[tournament.id] = await loadRosterById(tournament.id);
+          if (!dayCache[`${tournament.id}:${match.day_index}`]) {
+            const { rows } = await c.query(
+              `SELECT * FROM tournament_days WHERE tournament_id=$1 AND day_index=$2`,
+              [tournament.id, match.day_index]);
+            dayCache[`${tournament.id}:${match.day_index}`] = rows[0] || {};
+          }
+          const day = dayCache[`${tournament.id}:${match.day_index}`];
+          const rosterById = rosterCache[tournament.id];
+          const gross = w.gross == null ? null : Number(w.gross);
+          await applyGrossOne(c, { match, rosterEntryId: w.rosterEntryId, hole, gross, clientTs: w.clientTs, updatedBy: req.userId });
+          const entryId = String(w.rosterEntryId);
+          const team = rosterById[entryId]?.team;
+          await syncAutoMoment(c, {
+            tournament, match, rosterEntryId: w.rosterEntryId, hole,
+            gross: Number.isFinite(gross) ? gross : NaN,
+            par: Number(day.scorecard?.par?.[hole - 1]),
+            playerName: namesCache[tournament.id][entryId] || rosterById[entryId]?.planned_name,
+            teamDot: team === "A" ? tournament.team_a_color : team === "B" ? tournament.team_b_color : null,
+          });
+          if (match.kind === "singles" && (day.scoring || "match") === "match") {
+            const aId = String((match.side_a || [])[0] || "");
+            const bId = String((match.side_b || [])[0] || "");
+            if (aId && bId) {
+              const { rows: g } = await c.query(
+                `SELECT roster_entry_id, gross FROM hole_scores WHERE match_id=$1 AND hole=$2`, [match.id, hole]);
+              const by = Object.fromEntries(g.map((r) => [String(r.roster_entry_id), r.gross]));
+              const result = deriveSinglesResult({
+                day, rosterById, aId, bId, grossA: Number(by[aId]), grossB: Number(by[bId]), hole,
+              });
+              await applyHole(c, { match, tournament, hole, result, clientTs: w.clientTs, updatedBy: req.userId, namesById: namesCache[tournament.id] });
+            }
+          }
+          touched[tournament.code] = tournament;
+          accepted.push({ matchId: w.matchId, hole });
           continue;
         }
 
