@@ -184,6 +184,32 @@ router.post("/:id/post", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Measured / honor moment on a solo round:
+// { kind, hole, value?, unit?, geo? } — long_drive & closest_pin carry evidence.
+const ROUND_MOMENT_KINDS = ["long_drive", "closest_pin", "chip_in", "sandy", "snake"];
+router.post("/:id/moments", async (req, res, next) => {
+  try {
+    const { rows } = await query(`SELECT * FROM rounds WHERE id = $1`, [req.params.id]);
+    const r = rows[0];
+    if (!r) return res.status(404).json({ error: "Round not found" });
+    if (r.player_clerk_id !== req.userId) return res.status(403).json({ error: "Not your round" });
+    const kind = String(req.body?.kind || "");
+    if (!ROUND_MOMENT_KINDS.includes(kind)) return res.status(400).json({ error: "Unsupported moment kind" });
+    const hole = parseInt(req.body?.hole, 10);
+    if (!(hole >= 1 && hole <= 18)) return res.status(400).json({ error: "hole must be 1..18" });
+    const measured = kind === "long_drive" || kind === "closest_pin";
+    const value = req.body?.value == null ? null : Number(req.body.value);
+    if (measured && !Number.isFinite(value)) return res.status(400).json({ error: "value required for measured moments" });
+    const { rows: mo } = await query(
+      `INSERT INTO moments (round_id, player_name, hole, kind, source, value, unit, geo, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [r.id, r.player_name, hole, kind, measured ? "measured" : "honor",
+       value, req.body?.unit ? String(req.body.unit).slice(0, 12) : (measured ? "yds" : null),
+       req.body?.geo ? JSON.stringify(req.body.geo) : null, req.userId]);
+    res.status(201).json(mo[0]);
+  } catch (e) { next(e); }
+});
+
 router.delete("/:id", async (req, res, next) => {
   try {
     const { rowCount } = await query(
