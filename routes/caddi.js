@@ -78,6 +78,81 @@ router.post("/chat", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---- concierge: parse a free-text ask into a prefilled action --------------
+// cAddi NEVER creates anything from here: the client opens the matching
+// screen with the fields pre-filled and the human confirms (fill-never-create).
+const INTENT_PROMPT = `You turn a golfer's request into ONE JSON action for the cAddi app.
+Actions:
+  {"action":"create_tournament","name":str?,"teamA":str?,"teamB":str?,"days":[{"scoring":"match"|"stroke","format":"singles"|"scramble","count":int?}]?}
+  {"action":"quick_round","courseQuery":str?}   // start a solo round, optionally naming a course
+  {"action":"join","code":"12345"}              // 5-digit code to play
+  {"action":"watch","code":"12345"}             // 5-digit code to watch
+  {"action":"open_groups"}                      // anything about their group/crew/season
+  {"action":"none","reply":str}                 // small talk or unclear: answer in ONE short caddie sentence
+Rules: output ONLY the JSON object, nothing else. Numbers of days/matches only when stated.
+A named golf course means quick_round unless they clearly describe a tournament. If they
+say "watch" with a code use watch, otherwise a bare code means join.`;
+
+router.post("/intent", async (req, res, next) => {
+  try {
+    const text = String(req.body?.text || "").trim().slice(0, 400);
+    if (!text) return res.status(400).json({ error: "Say something" });
+
+    // Free fast-paths — no LLM for the obvious ones.
+    const code = text.match(/^\s*(?:join\s+|watch\s+)?(\d{5})\s*$/i);
+    if (code) return res.json({ action: /watch/i.test(text) ? "watch" : "join", code: code[1] });
+
+    if (!KEY())
+      return res.status(503).json({ error: "cAddi's brain isn't configured — set CADDI_LLM_KEY in the server environment" });
+
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": KEY(), "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model: MODEL(), max_tokens: 220, system: INTENT_PROMPT,
+        messages: [{ role: "user", content: text }],
+      }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      console.error("[caddi/intent] upstream", r.status, JSON.stringify(body).slice(0, 200));
+      return res.status(502).json({ error: "cAddi didn't catch that — try again" });
+    }
+    const raw = (body.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    let parsed = null;
+    try { parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/g, "").trim()); } catch { /* fallthrough */ }
+
+    const ACTIONS = ["create_tournament", "quick_round", "join", "watch", "open_groups", "none"];
+    if (!parsed || !ACTIONS.includes(parsed.action))
+      return res.json({ action: "none", reply: "Tell me what you want to play — a quick round, a tournament, or a code to join." });
+
+    // Sanitize what we hand back.
+    const out = { action: parsed.action };
+    if (parsed.action === "create_tournament") {
+      if (typeof parsed.name === "string") out.name = parsed.name.slice(0, 60);
+      if (typeof parsed.teamA === "string") out.teamA = parsed.teamA.slice(0, 30);
+      if (typeof parsed.teamB === "string") out.teamB = parsed.teamB.slice(0, 30);
+      if (Array.isArray(parsed.days))
+        out.days = parsed.days.slice(0, 7).map((d) => ({
+          scoring: d?.scoring === "stroke" ? "stroke" : "match",
+          format: d?.format === "scramble" ? "scramble" : "singles",
+          count: Number.isFinite(Number(d?.count)) ? Math.min(40, Math.max(1, Math.round(Number(d.count)))) : undefined,
+        }));
+    } else if (parsed.action === "quick_round") {
+      if (typeof parsed.courseQuery === "string") out.courseQuery = parsed.courseQuery.slice(0, 80);
+    } else if (parsed.action === "join" || parsed.action === "watch") {
+      const c = String(parsed.code || "").match(/\d{5}/);
+      if (!c) return res.json({ action: "none", reply: "I need the 5-digit code for that." });
+      out.code = c[0];
+    } else if (parsed.action === "none") {
+      out.reply = typeof parsed.reply === "string" ? parsed.reply.slice(0, 240) : "What are we playing?";
+    }
+    const usage = body.usage || {};
+    console.log(`[caddi/intent] user=${req.userId} -> ${out.action} in=${usage.input_tokens ?? "?"} out=${usage.output_tokens ?? "?"}`);
+    res.json(out);
+  } catch (e) { next(e); }
+});
+
 router.get("/status", (req, res) => {
   res.json({ configured: !!KEY(), model: MODEL() });
 });
