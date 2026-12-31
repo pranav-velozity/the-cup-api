@@ -16,6 +16,7 @@ import golfkitRoutes from "./routes/golfkit.js";
 import roundsRoutes from "./routes/rounds.js";
 import groupsRoutes from "./routes/groups.js";
 import packsRoutes from "./routes/packs.js";
+import caddiRoutes from "./routes/caddi.js";
 import { initRealtime } from "./lib/realtime.js";
 import { vapidPublicKey } from "./lib/push.js";
 
@@ -41,7 +42,7 @@ app.use(morgan("tiny"));
 app.use(clerkMiddleware());
 
 app.get("/health", (req, res) =>
-  res.json({ ok: true, service: "the-cup-api", version: "v4.0-oncourse", time: new Date().toISOString() })
+  res.json({ ok: true, service: "the-cup-api", version: "v4.1-caddi", time: new Date().toISOString() })
 );
 
 // Public client config (the VAPID public key the browser needs to subscribe).
@@ -56,6 +57,7 @@ app.use("/api/golfkit", golfkitRoutes);
 app.use("/api/rounds", roundsRoutes);
 app.use("/api/groups", groupsRoutes);
 app.use("/api/packs", packsRoutes);
+app.use("/api/caddi", caddiRoutes);
 app.use("/api", photoRoutes);   // /api/score/:code/photos + /api/photos/:id
 app.use("/api/score", scoreRoutes);
 app.use("/api", publicRoutes);
