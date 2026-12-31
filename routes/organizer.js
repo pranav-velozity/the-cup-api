@@ -6,6 +6,8 @@ import { toE164, cleanLoose } from "../lib/phone.js";
 import { notifyAdmins } from "../lib/notify.js";
 import { isFreeForAll } from "../lib/settings.js";
 import { normalizeDay, sideSize, matchKind } from "../lib/formats.js";
+import { golfkit, golfkitConfigured } from "../lib/golfkit.js";
+import { buildScorecard } from "../lib/courses.js";
 
 const router = Router();
 router.use(requireAuth, attachClerkUser);
@@ -373,6 +375,103 @@ router.patch("/tournaments/:id/matches/:matchId", async (req, res, next) => {
   } catch (e) {
     next(e);
   }
+});
+
+// ---- courses (GolfKit at setup time only) --------------------------------
+
+// Course search for the day editor. Light passthrough; organizer-initiated.
+router.get("/courses/search", async (req, res, next) => {
+  try {
+    if (!golfkitConfigured()) return res.status(503).json({ error: "Course data isn't configured" });
+    const q = String(req.query.q || "").trim();
+    if (q.length < 3) return res.json({ courses: [] });
+    const out = await golfkit("search_courses", { query: q });
+    if (out.error) return res.status(502).json({ error: out.error.message || "Course search failed" });
+    const list = out.data?.courses || out.data?.results || [];
+    res.json({
+      courses: list.slice(0, 10).map((c) => ({
+        courseId: String(c.courseId ?? c.id),
+        name: c.name,
+        city: c.city || c.locality || null,
+        region: c.region || c.state || null,
+        country: c.country || null,
+        holeGeometryAvailable: !!c.holeGeometryAvailable,
+      })),
+    });
+  } catch (e) { next(e); }
+});
+
+// Tee sets for a course (name + gender pairs the scorecard call needs).
+router.get("/courses/:courseId/tees", async (req, res, next) => {
+  try {
+    if (!golfkitConfigured()) return res.status(503).json({ error: "Course data isn't configured" });
+    const out = await golfkit("list_tees", { courseId: req.params.courseId });
+    if (out.error) return res.status(502).json({ error: out.error.message || "Tee lookup failed" });
+    const tees = out.data?.tees || out.data?.teeSets || [];
+    res.json({ tees });
+  } catch (e) { next(e); }
+});
+
+// Attach a course + tee to a day: fetches the scorecard + rating ONCE and
+// snapshots them onto the day. Body: { courseId, courseName, tee, gender, net }
+// Pass courseId:null to detach. Locked days (already scored) can't change.
+router.put("/tournaments/:id/days/:dayIndex/course", async (req, res, next) => {
+  try {
+    const t = await ownedTournament(req.params.id, req.userId);
+    const di = parseInt(req.params.dayIndex, 10);
+    const { rows: dRows } = await query(
+      `SELECT * FROM tournament_days WHERE tournament_id=$1 AND day_index=$2`, [t.id, di]);
+    if (!dRows.length) return res.status(404).json({ error: "No such day" });
+
+    const { rows: scored } = await query(
+      `SELECT 1 FROM matches m JOIN hole_results hr ON hr.match_id = m.id
+        WHERE m.tournament_id=$1 AND m.day_index=$2
+          AND (hr.result IS NOT NULL OR hr.strokes_a IS NOT NULL OR hr.strokes_b IS NOT NULL) LIMIT 1`,
+      [t.id, di]);
+    if (scored.length)
+      return res.status(409).json({ error: `Day ${di + 1} already has scores — its course is locked` });
+
+    const f = req.body || {};
+    if (!f.courseId) {
+      const { rows } = await query(
+        `UPDATE tournament_days SET course_id=NULL, course_name=NULL, tee_name=NULL, tee_gender=NULL,
+                scorecard=NULL, net=false
+          WHERE tournament_id=$1 AND day_index=$2 RETURNING *`, [t.id, di]);
+      return res.json(rows[0]);
+    }
+    if (!golfkitConfigured()) return res.status(503).json({ error: "Course data isn't configured" });
+    if (!f.tee) return res.status(400).json({ error: "tee is required" });
+
+    const scorecard = await buildScorecard(String(f.courseId), String(f.tee), f.gender);
+    const { rows } = await query(
+      `UPDATE tournament_days SET course_id=$3, course_name=$4, tee_name=$5, tee_gender=$6,
+              scorecard=$7, net=$8
+        WHERE tournament_id=$1 AND day_index=$2 RETURNING *`,
+      [t.id, di, String(f.courseId), f.courseName || null, String(f.tee),
+       f.gender === "F" ? "F" : f.gender === "M" ? "M" : null,
+       JSON.stringify(scorecard), f.net !== false]);
+    res.json(rows[0]);
+  } catch (e) { next(e); }
+});
+
+// Set a roster entry's handicap index (allocation is computed locally from
+// each day's scorecard snapshot — no API call, works offline).
+router.patch("/tournaments/:id/roster/:entryId", async (req, res, next) => {
+  try {
+    await ownedTournament(req.params.id, req.userId);
+    const raw = req.body?.handicapIndex;
+    let hi = null;
+    if (raw !== null && raw !== undefined && raw !== "") {
+      hi = Number(String(raw).replace("+", "-")); // "+2.4" (plus) stores as -2.4
+      if (!Number.isFinite(hi) || hi < -10 || hi > 54)
+        return res.status(400).json({ error: "handicapIndex must be between +10 and 54" });
+    }
+    const { rows } = await query(
+      `UPDATE roster_entries SET handicap_index=$3 WHERE id=$2 AND tournament_id=$1 RETURNING *`,
+      [req.params.id, req.params.entryId, hi]);
+    if (!rows.length) return res.status(404).json({ error: "Roster entry not found" });
+    res.json(rows[0]);
+  } catch (e) { next(e); }
 });
 
 // Self-serve: a signed-in user without a gate pass requests one.
