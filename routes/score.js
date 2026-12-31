@@ -497,6 +497,9 @@ router.get("/matches/:matchId/gross", async (req, res, next) => {
     res.json({
       matchId: match.id,
       net: !!day.net,
+      courseId: day.course_id || null,
+      tee: day.tee_name || null,
+      teeGender: day.tee_gender || null,
       scorecard: day.scorecard
         ? { par: day.scorecard.par, yards: day.scorecard.yards, si: day.scorecard.si,
             totals: day.scorecard.totals, courseName: day.course_name, teeName: day.tee_name }
