@@ -10,6 +10,7 @@ import { query } from "../db/pool.js";
 import { golfkit, golfkitConfigured } from "../lib/golfkit.js";
 import { buildScorecard } from "../lib/courses.js";
 import { computeRoundTotals } from "../lib/rounds.js";
+import { whsIndex, roundStats } from "../lib/whs.js";
 import { resolveSeasonSlots } from "./groups.js";
 
 const router = Router();
@@ -80,6 +81,27 @@ router.post("/", async (req, res, next) => {
        JSON.stringify(new Array(18).fill(null))]
     );
     res.status(201).json(rows[0]);
+  } catch (e) { next(e); }
+});
+
+// The cAddi handicap: WHS math over my posted rounds.
+router.get("/handicap", async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      `SELECT * FROM rounds WHERE player_clerk_id=$1 AND posted_at IS NOT NULL
+        ORDER BY posted_at DESC LIMIT 40`, [req.userId]);
+    const result = whsIndex(rows);
+    res.json(result || { index: null, provisional: true, roundsUsed: 0 });
+  } catch (e) { next(e); }
+});
+
+// Coach stats — what cAddi's "get better" advice is grounded in.
+router.get("/stats", async (req, res, next) => {
+  try {
+    const { rows } = await query(
+      `SELECT * FROM rounds WHERE player_clerk_id=$1 AND posted_at IS NOT NULL
+        ORDER BY posted_at DESC LIMIT 40`, [req.userId]);
+    res.json({ stats: roundStats(rows), handicap: whsIndex(rows) });
   } catch (e) { next(e); }
 });
 
