@@ -158,12 +158,12 @@ router.post("/intent", async (req, res, next) => {
 // env (CADDI_TTS_KEY / CADDI_VOICE_ID); the voice is swappable without a
 // deploy. Low-latency model by default; ~1 credit per character spoken.
 const TTS_KEY = () => process.env.CADDI_TTS_KEY;
-const VOICE_ID = () => process.env.CADDI_VOICE_ID || "IXjM0arqqsKGKyzxvh9s";
+const VOICE_ID = () => process.env.CADDI_VOICE_ID;
 const TTS_MODEL = () => process.env.CADDI_TTS_MODEL || "eleven_flash_v2_5";
 
 router.post("/speak", async (req, res, next) => {
   try {
-    if (!TTS_KEY()) return res.status(503).json({ error: "cAddi's voice isn't configured — set CADDI_TTS_KEY" });
+    if (!TTS_KEY() || !VOICE_ID()) return res.status(503).json({ error: "cAddi's voice isn't configured — set CADDI_TTS_KEY and CADDI_VOICE_ID" });
     const text = String(req.body?.text || "").trim().slice(0, 450);
     if (!text) return res.status(400).json({ error: "Nothing to say" });
     const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID()}?output_format=mp3_22050_32`, {
@@ -189,7 +189,7 @@ router.post("/speak", async (req, res, next) => {
 });
 
 router.get("/status", (req, res) => {
-  res.json({ configured: !!KEY(), model: MODEL(), voice: !!TTS_KEY() });
+  res.json({ configured: !!KEY(), model: MODEL(), voice: !!(TTS_KEY() && VOICE_ID()) });
 });
 
 export default router;
