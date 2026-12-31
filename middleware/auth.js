@@ -27,13 +27,31 @@ export async function requireAdmin(req, res, next) {
 }
 
 // Fetch the full Clerk user (for phone/email). Use after requireAuth.
+// Cached in-process for 5 minutes: Clerk DEV instances rate-limit hard, and
+// phone/name change rarely. Field-tested necessity (2026-12-31: a single
+// player's round blew through the dev limits and 429'd the caddie).
+const userCache = new Map(); // userId -> { user, at }
+const USER_TTL = 5 * 60 * 1000;
 export async function attachClerkUser(req, res, next) {
   try {
     if (req.userId && !req.clerkUser) {
-      req.clerkUser = await clerkClient.users.getUser(req.userId);
+      const hit = userCache.get(req.userId);
+      if (hit && Date.now() - hit.at < USER_TTL) {
+        req.clerkUser = hit.user;
+      } else {
+        req.clerkUser = await clerkClient.users.getUser(req.userId);
+        userCache.set(req.userId, { user: req.clerkUser, at: Date.now() });
+        if (userCache.size > 500) {
+          const oldest = [...userCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+          if (oldest) userCache.delete(oldest[0]);
+        }
+      }
     }
     next();
   } catch (e) {
+    // A throttled Clerk lookup shouldn't kill a request that may not need
+    // the full user at all — fall through with a clear marker.
+    if (e?.status === 429) { req.clerkUser = null; return next(); }
     next(e);
   }
 }

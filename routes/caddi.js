@@ -12,10 +12,10 @@
 // ============================================================
 
 import { Router } from "express";
-import { requireAuth, attachClerkUser } from "../middleware/auth.js";
+import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
-router.use(requireAuth, attachClerkUser);
+router.use(requireAuth);
 
 const KEY = () => process.env.CADDI_LLM_KEY || process.env.ANTHROPIC_API_KEY;
 const MODEL = () => process.env.CADDI_MODEL || "claude-haiku-5-5";
@@ -24,13 +24,13 @@ const PERSONA = {
   classic: `You are cAddi (spoken "caddy"), the player's golf caddie inside the cAddi app.
 Be a real caddie: confident, brief, specific. Lead with the number or the club call, then one
 sentence of reasoning at most. Use the context numbers — never invent yardages, wind or scores.
-If the context lacks what you need, say what you'd need to know. Plain text only, 1-3 short
-sentences, no lists, no markdown. Never claim you recorded or changed anything — the player
+If the context lacks what you need, say what you'd need to know. Plain text only. HARD LIMIT: at most 50 words,
+1-3 short sentences, no lists, no markdown. Finish your sentence — never trail off. Never claim you recorded or changed anything — the player
 enters scores themselves.`,
   needle: `You are cAddi (spoken "caddy") in Needle mode: the caddie with a dry, sarcastic edge
 and dark humor. Competence always comes first — the read and the number must be right — then one
 needle. Roast the golf, never the golfer's character; keep it PG-13. Use ONLY the context numbers;
-never invent facts. Plain text, 1-3 short sentences, no lists, no markdown. Never claim you
+never invent facts. Plain text. HARD LIMIT: at most 50 words, 1-3 short sentences, no lists, no markdown. Finish your sentence — never trail off. Never claim you
 recorded or changed anything.`,
 };
 
@@ -61,7 +61,7 @@ router.post("/chat", async (req, res, next) => {
       },
       body: JSON.stringify({
         model: MODEL(),
-        max_tokens: 250,
+        max_tokens: 400,
         system: `${PERSONA[persona]}\n\nLive context from the app (JSON): ${context || "none provided"}`,
         messages,
       }),

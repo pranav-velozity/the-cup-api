@@ -5,12 +5,12 @@
 // ============================================================
 
 import { Router } from "express";
-import { requireAuth, attachClerkUser } from "../middleware/auth.js";
+import { requireAuth } from "../middleware/auth.js";
 import { query } from "../db/pool.js";
 import { freshPack, freshWind } from "../lib/packs.js";
 
 const router = Router();
-router.use(requireAuth, attachClerkUser);
+router.use(requireAuth);
 
 // The full course pack (~2MB). First caller of the day builds it (~20–40s,
 // 37 GolfKit calls ≈ 7¢); everyone after is served from the shared cache.
