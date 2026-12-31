@@ -202,6 +202,7 @@ async function applyStroke(c, { match, hole, side, strokes, clientTs }) {
 
 const MOMENT_FOR_DIFF = { "-1": "birdie", "-2": "eagle", "-3": "albatross" };
 const HONOR_KINDS = ["chip_in", "sandy", "snake"];
+const MEASURED_KINDS = ["long_drive", "closest_pin"];
 
 // One player's gross for one hole — same idempotent LWW upsert pattern.
 async function applyGrossOne(c, { match, rosterEntryId, hole, gross, clientTs, updatedBy }) {
@@ -496,6 +497,9 @@ router.get("/matches/:matchId/gross", async (req, res, next) => {
     res.json({
       matchId: match.id,
       net: !!day.net,
+      courseId: day.course_id || null,
+      tee: day.tee_name || null,
+      teeGender: day.tee_gender || null,
       scorecard: day.scorecard
         ? { par: day.scorecard.par, yards: day.scorecard.yards, si: day.scorecard.si,
             totals: day.scorecard.totals, courseName: day.course_name, teeName: day.tee_name }
@@ -511,7 +515,11 @@ router.post("/matches/:matchId/holes/:hole/moments", async (req, res, next) => {
     const hole = parseInt(req.params.hole, 10);
     if (!(hole >= 1 && hole <= 18)) return res.status(400).json({ error: "hole must be 1..18" });
     const kind = String(req.body?.kind || "");
-    if (!HONOR_KINDS.includes(kind)) return res.status(400).json({ error: "kind must be chip_in, sandy or snake" });
+    const measured = MEASURED_KINDS.includes(kind);
+    if (!HONOR_KINDS.includes(kind) && !measured)
+      return res.status(400).json({ error: "kind must be chip_in, sandy, snake, long_drive or closest_pin" });
+    const value = req.body?.value == null ? null : Number(req.body.value);
+    if (measured && !Number.isFinite(value)) return res.status(400).json({ error: "value required for measured moments" });
 
     const { rows: mRows } = await query(`SELECT * FROM matches WHERE id = $1`, [req.params.matchId]);
     const match = mRows[0];
@@ -533,12 +541,15 @@ router.post("/matches/:matchId/holes/:hole/moments", async (req, res, next) => {
       : team === "A" ? tournament.team_a_color : team === "B" ? tournament.team_b_color : null;
 
     const { rows } = await query(
-      `INSERT INTO moments (tournament_id, match_id, roster_entry_id, player_name, hole, kind, source, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,'honor',$7) ON CONFLICT DO NOTHING RETURNING *`,
-      [tournament.id, match.id, entryId, name, hole, kind, req.userId]
+      `INSERT INTO moments (tournament_id, match_id, roster_entry_id, player_name, hole, kind, source, value, unit, geo, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING *`,
+      [tournament.id, match.id, entryId, name, hole, kind, measured ? "measured" : "honor",
+       value, measured ? (req.body?.unit ? String(req.body.unit).slice(0, 12) : "yds") : null,
+       req.body?.geo ? JSON.stringify(req.body.geo) : null, req.userId]
     );
     if (rows.length) {
-      const verb = kind === "chip_in" ? "chips in on" : kind === "sandy" ? "gets up and down from the sand on" : "three-putts";
+      const verb = kind === "chip_in" ? "chips in on" : kind === "sandy" ? "gets up and down from the sand on"
+        : kind === "long_drive" ? `bombs one ${value} yards on` : kind === "closest_pin" ? `sticks it to ${value} ft on` : "three-putts";
       await query(
         `INSERT INTO match_events (tournament_id, match_id, hole, text, dot) VALUES ($1,$2,$3,$4,$5)`,
         [tournament.id, match.id, hole, `${name} ${verb} ${hole}`, dot]
