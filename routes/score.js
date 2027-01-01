@@ -205,20 +205,36 @@ const HONOR_KINDS = ["chip_in", "sandy", "snake"];
 const MEASURED_KINDS = ["long_drive", "closest_pin"];
 
 // One player's gross for one hole — same idempotent LWW upsert pattern.
-async function applyGrossOne(c, { match, rosterEntryId, hole, gross, clientTs, updatedBy }) {
+async function applyGrossOne(c, { match, rosterEntryId, hole, gross, putts, clientTs, updatedBy }) {
   const ts = safeTs(clientTs);
   const val = Number.isFinite(gross) && gross >= 1 && gross <= 20 ? Math.round(gross) : null;
+  const pv = Number.isFinite(putts) && putts >= 0 && putts <= 10 ? Math.round(putts) : null;
   const { rows } = await c.query(
-    `INSERT INTO hole_scores (match_id, roster_entry_id, hole, gross, client_ts, updated_by, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6, now())
+    `INSERT INTO hole_scores (match_id, roster_entry_id, hole, gross, putts, client_ts, updated_by, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7, now())
      ON CONFLICT (match_id, roster_entry_id, hole) DO UPDATE
-       SET gross = EXCLUDED.gross, client_ts = EXCLUDED.client_ts,
+       SET gross = EXCLUDED.gross, putts = EXCLUDED.putts, client_ts = EXCLUDED.client_ts,
            updated_by = EXCLUDED.updated_by, updated_at = now()
        WHERE EXCLUDED.client_ts >= hole_scores.client_ts
      RETURNING *`,
-    [match.id, rosterEntryId, hole, val, ts.toISOString(), updatedBy]
+    [match.id, rosterEntryId, hole, val, pv, ts.toISOString(), updatedBy]
   );
   return rows[0] || null;
+}
+
+// The automatic snake: three putts is three putts, no honor system needed.
+async function syncSnakeMoment(c, { tournament, match, rosterEntryId, hole, putts, playerName }) {
+  await c.query(
+    `DELETE FROM moments WHERE match_id=$1 AND roster_entry_id=$2 AND hole=$3 AND kind='snake' AND source='auto'`,
+    [match.id, rosterEntryId, hole]);
+  if (!Number.isFinite(putts) || putts < 3) return;
+  await c.query(
+    `INSERT INTO moments (tournament_id, match_id, roster_entry_id, player_name, hole, kind, source, value, unit)
+     VALUES ($1,$2,$3,$4,$5,'snake','auto',$6,'putts') ON CONFLICT DO NOTHING`,
+    [tournament.id, match.id, rosterEntryId, playerName || null, hole, putts]);
+  await c.query(
+    `INSERT INTO match_events (tournament_id, match_id, hole, text, dot) VALUES ($1,$2,$3,$4,NULL)`,
+    [tournament.id, match.id, hole, `${playerName || "Someone"} \u{1F40D} ${putts}-putts ${hole}`]);
 }
 
 // Recompute the auto moment (birdie/eagle/albatross/ace) for one player-hole
@@ -407,12 +423,18 @@ router.put("/matches/:matchId/holes/:hole/gross", async (req, res, next) => {
     await withTransaction(async (c) => {
       for (const e of entries) {
         const gross = e.gross == null ? null : Number(e.gross);
+        const putts = e.putts == null ? null : Number(e.putts);
         await applyGrossOne(c, {
           match, rosterEntryId: e.rosterEntryId, hole,
-          gross, clientTs: req.body?.clientTs, updatedBy: req.userId,
+          gross, putts, clientTs: req.body?.clientTs, updatedBy: req.userId,
         });
         const entryId = String(e.rosterEntryId);
         const team = rosterById[entryId]?.team;
+        await syncSnakeMoment(c, {
+          tournament, match, rosterEntryId: e.rosterEntryId, hole,
+          putts: Number.isFinite(putts) ? putts : NaN,
+          playerName: namesById[entryId] || rosterById[entryId]?.planned_name,
+        });
         await syncAutoMoment(c, {
           tournament, match, rosterEntryId: e.rosterEntryId, hole,
           gross: Number.isFinite(gross) ? gross : NaN,
@@ -474,7 +496,7 @@ router.get("/matches/:matchId/gross", async (req, res, next) => {
     const day = dRows[0] || {};
     const rosterById = await loadRosterById(match.tournament_id);
     const { rows: scores } = await query(
-      `SELECT roster_entry_id, hole, gross FROM hole_scores WHERE match_id=$1`, [match.id]);
+      `SELECT roster_entry_id, hole, gross, putts FROM hole_scores WHERE match_id=$1`, [match.id]);
 
     const players = [...(match.side_a || []).map((id) => ({ id: String(id), side: "A" })),
                      ...(match.side_b || []).map((id) => ({ id: String(id), side: "B" }))]
@@ -491,6 +513,8 @@ router.get("/matches/:matchId/gross", async (req, res, next) => {
           strokesByHole: ch == null ? null : allocateStrokes(ch, sc.si),
           gross: Object.fromEntries(scores.filter((s) => String(s.roster_entry_id) === p.id)
             .map((s) => [s.hole, s.gross])),
+          putts: Object.fromEntries(scores.filter((s) => String(s.roster_entry_id) === p.id && s.putts != null)
+            .map((s) => [s.hole, s.putts])),
         };
       });
 
@@ -665,7 +689,13 @@ router.put("/batch", async (req, res, next) => {
           const day = dayCache[`${tournament.id}:${match.day_index}`];
           const rosterById = rosterCache[tournament.id];
           const gross = w.gross == null ? null : Number(w.gross);
-          await applyGrossOne(c, { match, rosterEntryId: w.rosterEntryId, hole, gross, clientTs: w.clientTs, updatedBy: req.userId });
+          const putts = w.putts == null ? null : Number(w.putts);
+          await applyGrossOne(c, { match, rosterEntryId: w.rosterEntryId, hole, gross, putts, clientTs: w.clientTs, updatedBy: req.userId });
+          await syncSnakeMoment(c, {
+            tournament, match, rosterEntryId: w.rosterEntryId, hole,
+            putts: Number.isFinite(putts) ? putts : NaN,
+            playerName: namesCache[tournament.id][String(w.rosterEntryId)] || rosterCache[tournament.id][String(w.rosterEntryId)]?.planned_name,
+          });
           const entryId = String(w.rosterEntryId);
           const team = rosterById[entryId]?.team;
           await syncAutoMoment(c, {
