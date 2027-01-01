@@ -122,34 +122,107 @@ router.post("/intent", async (req, res, next) => {
     let parsed = null;
     try { parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/g, "").trim()); } catch { /* fallthrough */ }
 
-    const ACTIONS = ["create_tournament", "quick_round", "join", "watch", "open_groups", "none"];
-    if (!parsed || !ACTIONS.includes(parsed.action))
-      return res.json({ action: "none", reply: "Tell me what you want to play — a quick round, a tournament, or a code to join." });
-
-    // Sanitize what we hand back.
-    const out = { action: parsed.action };
-    if (parsed.action === "create_tournament") {
-      if (typeof parsed.name === "string") out.name = parsed.name.slice(0, 60);
-      if (typeof parsed.teamA === "string") out.teamA = parsed.teamA.slice(0, 30);
-      if (typeof parsed.teamB === "string") out.teamB = parsed.teamB.slice(0, 30);
-      if (Array.isArray(parsed.days))
-        out.days = parsed.days.slice(0, 7).map((d) => ({
-          scoring: d?.scoring === "stroke" ? "stroke" : "match",
-          format: d?.format === "scramble" ? "scramble" : "singles",
-          count: Number.isFinite(Number(d?.count)) ? Math.min(40, Math.max(1, Math.round(Number(d.count)))) : undefined,
-        }));
-    } else if (parsed.action === "quick_round") {
-      if (typeof parsed.courseQuery === "string") out.courseQuery = parsed.courseQuery.slice(0, 80);
-    } else if (parsed.action === "join" || parsed.action === "watch") {
-      const c = String(parsed.code || "").match(/\d{5}/);
-      if (!c) return res.json({ action: "none", reply: "I need the 5-digit code for that." });
-      out.code = c[0];
-    } else if (parsed.action === "none") {
-      out.reply = typeof parsed.reply === "string" ? parsed.reply.slice(0, 240) : "What are we playing?";
-    }
+    const out = sanitizeAction(parsed);
+    if (!out) return res.json({ action: "none", reply: "Tell me what you want to play — a quick round, a tournament, or a code to join." });
+    if (out.action === "__badcode") return res.json({ action: "none", reply: "I need the 5-digit code for that." });
     const usage = body.usage || {};
     console.log(`[caddi/intent] user=${req.userId} -> ${out.action} in=${usage.input_tokens ?? "?"} out=${usage.output_tokens ?? "?"}`);
     res.json(out);
+  } catch (e) { next(e); }
+});
+
+const ACTIONS = ["create_tournament", "quick_round", "join", "watch", "open_groups", "none"];
+function sanitizeAction(parsed) {
+  if (!parsed || !ACTIONS.includes(parsed.action)) return null;
+  const out = { action: parsed.action };
+  if (parsed.action === "create_tournament") {
+    if (typeof parsed.name === "string") out.name = parsed.name.slice(0, 60);
+    if (typeof parsed.teamA === "string") out.teamA = parsed.teamA.slice(0, 30);
+    if (typeof parsed.teamB === "string") out.teamB = parsed.teamB.slice(0, 30);
+    if (Array.isArray(parsed.days))
+      out.days = parsed.days.slice(0, 7).map((d) => ({
+        scoring: d?.scoring === "stroke" ? "stroke" : "match",
+        format: d?.format === "scramble" ? "scramble" : "singles",
+        count: Number.isFinite(Number(d?.count)) ? Math.min(40, Math.max(1, Math.round(Number(d.count)))) : undefined,
+      }));
+  } else if (parsed.action === "quick_round") {
+    if (typeof parsed.courseQuery === "string") out.courseQuery = parsed.courseQuery.slice(0, 80);
+  } else if (parsed.action === "join" || parsed.action === "watch") {
+    const c = String(parsed.code || "").match(/\d{5}/);
+    if (!c) return { action: "__badcode" };
+    out.code = c[0];
+  } else if (parsed.action === "none") {
+    out.reply = typeof parsed.reply === "string" ? parsed.reply.slice(0, 240) : "What are we playing?";
+  }
+  return out;
+}
+
+// ---- multi-turn concierge: cAddi asks back until the draft is ready ------
+// The conversation builds a DRAFT; the client shows it growing, and only a
+// human tap on the finished draft opens the (pre-filled) setup screen.
+const CONVERSE_PROMPT = (persona, draft) => `You are cAddi (spoken "caddy"), the concierge inside the cAddi golf app, helping set something up through a short conversation.${persona === "needle" ? " Personality: dry, lightly sarcastic — one gentle needle max, competence first." : " Personality: warm, brisk, competent."}
+
+Possible actions (exactly one per conversation):
+  create_tournament: fields name?, teamA?, teamB?, days:[{scoring:"match"|"stroke", format:"singles"|"scramble", count?:int}] (1-7 days; days REQUIRED before complete)
+  quick_round: fields courseQuery? (a solo round; nothing required)
+  join {code} / watch {code}: 5-digit codes only, never invented
+  open_groups: anything about their crew/group/season
+
+Current draft JSON: ${draft}
+
+Rules: merge what the user just said into the draft. If enough is known to act, set complete=true with the full action. Otherwise ask EXACTLY ONE short question (the most important missing thing). Never invent names, codes or numbers. "say" is at most 30 words, plain text, caddie voice.
+Output ONLY JSON: {"say": string, "complete": boolean, "action": object|null, "draft": object}`;
+
+router.post("/converse", async (req, res, next) => {
+  try {
+    if (!KEY())
+      return res.status(503).json({ error: "cAddi's brain isn't configured — set CADDI_LLM_KEY in the server environment" });
+    const raw = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const messages = raw.slice(-14)
+      .filter((m) => (m?.role === "user" || m?.role === "assistant") && typeof m?.content === "string")
+      .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
+    if (!messages.length || messages[messages.length - 1].role !== "user")
+      return res.status(400).json({ error: "messages must end with a user turn" });
+
+    // Bare codes stay free.
+    const code = messages[messages.length - 1].content.match(/^\s*(?:join\s+|watch\s+)?(\d{5})\s*$/i);
+    if (code) {
+      const watch = /watch/i.test(messages[messages.length - 1].content);
+      return res.json({ say: watch ? "Pulling up the board." : "Found it — let's get you in.",
+        complete: true, action: { action: watch ? "watch" : "join", code: code[1] }, draft: {} });
+    }
+
+    const persona = req.body?.persona === "classic" ? "classic" : "needle";
+    const draft = JSON.stringify(req.body?.draft && typeof req.body.draft === "object" ? req.body.draft : {}).slice(0, 2000);
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": KEY(), "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: MODEL(), max_tokens: 380, system: CONVERSE_PROMPT(persona, draft), messages }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      console.error("[caddi/converse] upstream", r.status, JSON.stringify(body).slice(0, 200));
+      return res.status(502).json({ error: "cAddi didn't catch that — try again" });
+    }
+    const text = (body.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    let parsed = null;
+    try { parsed = JSON.parse(text.replace(/^```(?:json)?|```$/g, "").trim()); } catch { /* fallthrough */ }
+    if (!parsed || typeof parsed.say !== "string")
+      return res.json({ say: "Tell me what you want to set up — a tournament, a quick round, or a code.", complete: false, action: null, draft: req.body?.draft || {} });
+
+    let action = null;
+    if (parsed.complete && parsed.action) {
+      action = sanitizeAction(parsed.action);
+      if (!action || action.action === "__badcode" || action.action === "none") action = null;
+    }
+    const usage = body.usage || {};
+    console.log(`[caddi/converse] user=${req.userId} complete=${!!action} in=${usage.input_tokens ?? "?"} out=${usage.output_tokens ?? "?"}`);
+    res.json({
+      say: parsed.say.slice(0, 280),
+      complete: !!action,
+      action,
+      draft: parsed.draft && typeof parsed.draft === "object" ? parsed.draft : (req.body?.draft || {}),
+    });
   } catch (e) { next(e); }
 });
 
