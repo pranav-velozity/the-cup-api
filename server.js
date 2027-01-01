@@ -17,6 +17,7 @@ import roundsRoutes from "./routes/rounds.js";
 import groupsRoutes from "./routes/groups.js";
 import packsRoutes from "./routes/packs.js";
 import caddiRoutes from "./routes/caddi.js";
+import goalsRoutes from "./routes/goals.js";
 import { initRealtime } from "./lib/realtime.js";
 import { vapidPublicKey } from "./lib/push.js";
 
@@ -42,7 +43,7 @@ app.use(morgan("tiny"));
 app.use(clerkMiddleware());
 
 app.get("/health", (req, res) =>
-  res.json({ ok: true, service: "the-cup-api", version: "v5.0-holestats", time: new Date().toISOString() })
+  res.json({ ok: true, service: "the-cup-api", version: "v5.1-goals", time: new Date().toISOString() })
 );
 
 // Public client config (the VAPID public key the browser needs to subscribe).
@@ -58,6 +59,7 @@ app.use("/api/rounds", roundsRoutes);
 app.use("/api/groups", groupsRoutes);
 app.use("/api/packs", packsRoutes);
 app.use("/api/caddi", caddiRoutes);
+app.use("/api/goals", goalsRoutes);
 app.use("/api", photoRoutes);   // /api/score/:code/photos + /api/photos/:id
 app.use("/api/score", scoreRoutes);
 app.use("/api", publicRoutes);
