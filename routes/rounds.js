@@ -155,6 +155,14 @@ router.put("/:id/holes/:hole", async (req, res, next) => {
     const pVal = p === undefined ? undefined : p == null ? null : Math.round(Number(p));
     if (pVal !== undefined && pVal !== null && !(pVal >= 0 && pVal <= 10))
       return res.status(400).json({ error: "putts must be 0..10" });
+    const pen = req.body?.penalties;
+    const penVal = pen === undefined ? undefined : pen == null ? null : Math.round(Number(pen));
+    if (penVal !== undefined && penVal !== null && !(penVal >= 0 && penVal <= 5))
+      return res.status(400).json({ error: "penalties must be 0..5" });
+    const fw = req.body?.fairway;
+    const fwVal = fw === undefined ? undefined : fw == null ? null : String(fw);
+    if (fwVal !== undefined && fwVal !== null && !["hit", "left", "right"].includes(fwVal))
+      return res.status(400).json({ error: "fairway must be hit/left/right" });
 
     const holes = Array.isArray(r.holes) ? r.holes.slice() : new Array(18).fill(null);
     while (holes.length < 18) holes.push(null);
@@ -162,14 +170,20 @@ router.put("/:id/holes/:hole", async (req, res, next) => {
     const putts = Array.isArray(r.putts) ? r.putts.slice() : new Array(18).fill(null);
     while (putts.length < 18) putts.push(null);
     if (pVal !== undefined) putts[hole - 1] = pVal;
-    if (val === null) putts[hole - 1] = null; // clearing the hole clears its putts
+    const pens = Array.isArray(r.penalties) ? r.penalties.slice() : new Array(18).fill(null);
+    while (pens.length < 18) pens.push(null);
+    if (penVal !== undefined) pens[hole - 1] = penVal;
+    const fws = Array.isArray(r.fairways) ? r.fairways.slice() : new Array(18).fill(null);
+    while (fws.length < 18) fws.push(null);
+    if (fwVal !== undefined) fws[hole - 1] = fwVal;
+    if (val === null) { putts[hole - 1] = null; pens[hole - 1] = null; fws[hole - 1] = null; } // clearing the hole clears its stats
     const totals = computeRoundTotals({ scorecard: r.scorecard, handicapIndex: r.handicap_index, holes });
 
     const { rows: up } = await query(
-      `UPDATE rounds SET holes=$2, putts=$3, holes_played=$4, gross_total=$5, vs_par=$6, net_total=$7, stableford=$8
+      `UPDATE rounds SET holes=$2, putts=$3, penalties=$9, fairways=$10, holes_played=$4, gross_total=$5, vs_par=$6, net_total=$7, stableford=$8
         WHERE id=$1 RETURNING *`,
       [r.id, JSON.stringify(holes), JSON.stringify(putts), totals.holes_played, totals.gross_total,
-       totals.vs_par, totals.net_total, totals.stableford]
+       totals.vs_par, totals.net_total, totals.stableford, JSON.stringify(pens), JSON.stringify(fws)]
     );
     res.json(up[0]);
   } catch (e) { next(e); }
