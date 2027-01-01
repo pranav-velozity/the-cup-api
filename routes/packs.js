@@ -7,7 +7,7 @@
 import { Router } from "express";
 import { requireAuth } from "../middleware/auth.js";
 import { query } from "../db/pool.js";
-import { freshPack, freshWind } from "../lib/packs.js";
+import { freshPack, freshWind, freshGreen } from "../lib/packs.js";
 
 const router = Router();
 router.use(requireAuth);
@@ -27,6 +27,14 @@ router.get("/:courseId/pack", async (req, res, next) => {
 router.get("/:courseId/wind", async (req, res, next) => {
   try {
     res.json(await freshWind(req.params.courseId));
+  } catch (e) { next(e); }
+});
+
+// One green's lidar grid + slope summary (~10KB). First visitor of the day
+// pays ~2c for the whole field; everyone after is cache.
+router.get("/:courseId/green/:hole", async (req, res, next) => {
+  try {
+    res.json(await freshGreen(req.params.courseId, req.params.hole));
   } catch (e) { next(e); }
 });
 

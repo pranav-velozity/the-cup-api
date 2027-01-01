@@ -151,16 +151,24 @@ router.put("/:id/holes/:hole", async (req, res, next) => {
     const val = g == null ? null : Math.round(Number(g));
     if (val !== null && !(val >= 1 && val <= 20))
       return res.status(400).json({ error: "gross must be 1..20" });
+    const p = req.body?.putts;
+    const pVal = p === undefined ? undefined : p == null ? null : Math.round(Number(p));
+    if (pVal !== undefined && pVal !== null && !(pVal >= 0 && pVal <= 10))
+      return res.status(400).json({ error: "putts must be 0..10" });
 
     const holes = Array.isArray(r.holes) ? r.holes.slice() : new Array(18).fill(null);
     while (holes.length < 18) holes.push(null);
     holes[hole - 1] = val;
+    const putts = Array.isArray(r.putts) ? r.putts.slice() : new Array(18).fill(null);
+    while (putts.length < 18) putts.push(null);
+    if (pVal !== undefined) putts[hole - 1] = pVal;
+    if (val === null) putts[hole - 1] = null; // clearing the hole clears its putts
     const totals = computeRoundTotals({ scorecard: r.scorecard, handicapIndex: r.handicap_index, holes });
 
     const { rows: up } = await query(
-      `UPDATE rounds SET holes=$2, holes_played=$3, gross_total=$4, vs_par=$5, net_total=$6, stableford=$7
+      `UPDATE rounds SET holes=$2, putts=$3, holes_played=$4, gross_total=$5, vs_par=$6, net_total=$7, stableford=$8
         WHERE id=$1 RETURNING *`,
-      [r.id, JSON.stringify(holes), totals.holes_played, totals.gross_total,
+      [r.id, JSON.stringify(holes), JSON.stringify(putts), totals.holes_played, totals.gross_total,
        totals.vs_par, totals.net_total, totals.stableford]
     );
     res.json(up[0]);
