@@ -13,6 +13,7 @@
 
 import { Router } from "express";
 import { requireAuth } from "../middleware/auth.js";
+import { pool } from "../db/pool.js";
 
 const router = Router();
 router.use(requireAuth);
@@ -34,6 +35,55 @@ golf, never the golfer's character; PG-13. Use ONLY the context numbers; never i
 recite the numbers back. Plain text. HARD LIMIT: at most 22 words, 1-2 short sentences. Think bored
 tour caddie, not stand-up act. Finish your sentence. Never claim you recorded or changed anything.`,
 };
+
+const NUDGE_GUIDE = {
+  tee_talk: "They just opened this hole. One tee call: the number that matters (plays-like over raw), where the trouble is, the shape of the play. On a par 5 say whether it's a go or a lay-up hole.",
+  approach: "They're in approach range. One club-decision line: front/behind-the-flag numbers decide it. Don't repeat the distance unless it IS the call.",
+  green_arrival: "They just walked onto the green. One orienting line from the green numbers: where the middle is versus the flag, which way it falls.",
+  putt_moment: "They've lined up a putt (read is in context). ONE line that builds belief AND lands a smile: the aim and pace as if you've seen this putt drop a hundred times. Confidence first, wit second, never doubt.",
+  score_react: "They just posted the score in context. React in one line. Birdie or better: let them enjoy it. Three putts or worse: gentle needle, then move on. Never coaching here.",
+  hazard_touch: "They tapped a hazard on the map (name and carry in context) — they're worried about it. One line: carry it or avoid it, and the club thought that settles it.",
+};
+
+// Proactive cAddi: the app detected a moment; say one short line and log it.
+router.post("/nudge", async (req, res, next) => {
+  try {
+    if (!KEY()) return res.status(503).json({ error: "cAddi's brain isn't configured" });
+    const { trigger, context, persona: p, roundId, hole } = req.body || {};
+    const guide = NUDGE_GUIDE[trigger];
+    if (!guide) return res.status(400).json({ error: "unknown trigger" });
+    const persona = p === "classic" ? "classic" : "needle";
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": KEY(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: MODEL(), max_tokens: 120,
+        system: `${PERSONA[persona]}\n\nThis is a PROACTIVE moment — the player did not ask. ${guide} HARD LIMIT: one line, at most 20 words, no questions.\n\nLive context from the app (JSON): ${JSON.stringify(context || {})}`,
+        messages: [{ role: "user", content: "(the moment just happened — your one line)" }],
+      }),
+    });
+    const d = await r.json();
+    if (!r.ok) return res.status(502).json({ error: "cAddi upstream", detail: d?.error?.message });
+    const say = (d.content?.[0]?.text || "").trim();
+    console.log(`[caddi/nudge] user=${req.auth.userId} trigger=${trigger} in=${d.usage?.input_tokens} out=${d.usage?.output_tokens}`);
+    let eventId = null;
+    try {
+      const q = await pool.query(
+        `INSERT INTO caddi_events (clerk_id, round_id, trigger, hole, ctx) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+        [req.auth.userId, roundId || null, trigger, hole || null, JSON.stringify({ said: say })]);
+      eventId = q.rows[0]?.id || null;
+    } catch (e) { console.warn("[caddi/nudge] log skipped:", e.message); }
+    res.json({ say, eventId });
+  } catch (e) { next(e); }
+});
+
+// The learning loop's other half: the player engaged (replied, or asked on
+// their own). player_ask events come from /chat below.
+router.post("/event/:id/responded", async (req, res) => {
+  try { await pool.query(`UPDATE caddi_events SET responded = TRUE WHERE id = $1 AND clerk_id = $2`, [req.params.id, req.auth.userId]); }
+  catch { /* best-effort */ }
+  res.json({ ok: true });
+});
 
 router.post("/chat", async (req, res, next) => {
   try {
