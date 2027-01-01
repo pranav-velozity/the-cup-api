@@ -14,6 +14,7 @@
 import { Router } from "express";
 import { requireAuth } from "../middleware/auth.js";
 import { pool } from "../db/pool.js";
+import { roundStats } from "../lib/whs.js";
 
 const router = Router();
 router.use(requireAuth);
@@ -44,6 +45,47 @@ const NUDGE_GUIDE = {
   score_react: "They just posted the score in context. React in one line. Birdie or better: let them enjoy it. Three putts or worse: gentle needle, then move on. Never coaching here.",
   hazard_touch: "They tapped a hazard on the map (name and carry in context) — they're worried about it. One line: carry it or avoid it, and the club thought that settles it.",
 };
+
+// The 90 seconds in the car park: close the loop on today against their
+// goals. Structured, short, honest — the habit-forming moment.
+router.post("/debrief", async (req, res, next) => {
+  try {
+    if (!KEY()) return res.status(503).json({ error: "cAddi's brain isn't configured" });
+    const { roundId, persona: p } = req.body || {};
+    const { rows } = await pool.query(`SELECT * FROM rounds WHERE id = $1`, [roundId]);
+    const r = rows[0];
+    if (!r) return res.status(404).json({ error: "Round not found" });
+    if (r.player_clerk_id !== req.auth.userId) return res.status(403).json({ error: "Not your round" });
+    const { rows: goals } = await pool.query(
+      `SELECT title, metric, target, direction, horizon FROM goals WHERE clerk_id = $1 AND archived_at IS NULL`, [req.auth.userId]);
+    const st = roundStats([r]);
+    const ctx = {
+      course: r.course_name, gross: r.gross_total, vsPar: r.vs_par, stableford: r.stableford,
+      holesPlayed: r.holes_played, stats: st, goals,
+    };
+    const persona = p === "classic" ? "classic" : "needle";
+    const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": KEY(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: MODEL(), max_tokens: 400,
+        system: `${PERSONA[persona]}\n\nThis is the POST-ROUND DEBRIEF — the walk to the car park. Reply with ONLY JSON:
+{"headline": str (<=12 words, the round in one line), "cost": str (<=20 words, the one thing that cost most, from the stats), "goals": [{"title": str, "note": str (<=12 words, how today moved it)}] (only goals the data speaks to, max 3), "one_thing": str (<=18 words, the single thing to work on before next round)}
+Honest, specific, numbers from the data only. ${persona === "needle" ? "One dry line allowed in the headline." : ""}\n\nThe round (JSON): ${JSON.stringify(ctx)}`,
+        messages: [{ role: "user", content: "(the round just got posted)" }],
+      }),
+    });
+    const d = await resp.json();
+    if (!resp.ok) return res.status(502).json({ error: "cAddi upstream", detail: d?.error?.message });
+    let out = null;
+    try { out = JSON.parse((d.content?.[0]?.text || "").replace(/^[^{]*/, "").replace(/[^}]*$/, "")); } catch { /* below */ }
+    if (!out?.headline) return res.status(502).json({ error: "debrief came back unreadable" });
+    console.log(`[caddi/debrief] user=${req.auth.userId} in=${d.usage?.input_tokens} out=${d.usage?.output_tokens}`);
+    pool.query(`INSERT INTO caddi_events (clerk_id, round_id, trigger, ctx) VALUES ($1,$2,'debrief',$3)`,
+      [req.auth.userId, r.id, JSON.stringify({ headline: out.headline })]).catch(() => {});
+    res.json(out);
+  } catch (e) { next(e); }
+});
 
 // Proactive cAddi: the app detected a moment; say one short line and log it.
 router.post("/nudge", async (req, res, next) => {
@@ -136,6 +178,7 @@ const INTENT_PROMPT = `You turn a golfer's request into ONE JSON action for the 
 Actions:
   {"action":"create_tournament","name":str?,"teamA":str?,"teamB":str?,"days":[{"scoring":"match"|"stroke","format":"singles"|"scramble","count":int?}]?}
   {"action":"quick_round","courseQuery":str?}   // start a solo round, optionally naming a course
+  {"action":"set_goal","title":str,"metric":"handicap"|"three_putts"|"doubles"|"fairways"|"penalties"|"putts"|"custom","target":number?,"direction":"under"|"over"|"reach","horizon":str?}  // "I want to be a 3 handicap by December"
   {"action":"join","code":"12345"}              // 5-digit code to play
   {"action":"watch","code":"12345"}             // 5-digit code to watch
   {"action":"open_groups"}                      // anything about their group/crew/season
@@ -182,7 +225,7 @@ router.post("/intent", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-const ACTIONS = ["create_tournament", "quick_round", "join", "watch", "open_groups", "none"];
+const ACTIONS = ["create_tournament", "quick_round", "join", "watch", "open_groups", "set_goal", "none"];
 function sanitizeAction(parsed) {
   if (!parsed || !ACTIONS.includes(parsed.action)) return null;
   const out = { action: parsed.action };
@@ -196,6 +239,13 @@ function sanitizeAction(parsed) {
         format: d?.format === "scramble" ? "scramble" : "singles",
         count: Number.isFinite(Number(d?.count)) ? Math.min(40, Math.max(1, Math.round(Number(d.count)))) : undefined,
       }));
+  } else if (parsed.action === "set_goal") {
+    if (typeof parsed.title !== "string" || !parsed.title.trim()) return null;
+    out.title = parsed.title.slice(0, 120);
+    out.metric = ["handicap", "three_putts", "doubles", "fairways", "penalties", "putts"].includes(parsed.metric) ? parsed.metric : "custom";
+    if (Number.isFinite(Number(parsed.target))) out.target = Number(parsed.target);
+    out.direction = ["under", "over", "reach"].includes(parsed.direction) ? parsed.direction : "under";
+    if (typeof parsed.horizon === "string") out.horizon = parsed.horizon.slice(0, 40);
   } else if (parsed.action === "quick_round") {
     if (typeof parsed.courseQuery === "string") out.courseQuery = parsed.courseQuery.slice(0, 80);
   } else if (parsed.action === "join" || parsed.action === "watch") {
@@ -215,6 +265,7 @@ const CONVERSE_PROMPT = (persona, draft) => `You are cAddi (spoken "caddy"), the
 
 Possible actions (exactly one per conversation):
   create_tournament: fields name?, teamA?, teamB?, days:[{scoring:"match"|"stroke", format:"singles"|"scramble", count?:int}] (1-7 days; days REQUIRED before complete)
+  set_goal: fields title (their words), metric ("handicap"|"three_putts"|"doubles"|"fairways"|"penalties"|"putts"|"custom"), target (number), direction ("under"|"over"|"reach"), horizon? — when the goal is an OUTCOME (a handicap), say which process numbers get them there and offer those as extra goals, one at a time
   quick_round: fields courseQuery? (a solo round; nothing required)
   join {code} / watch {code}: 5-digit codes only, never invented
   open_groups: anything about their crew/group/season
