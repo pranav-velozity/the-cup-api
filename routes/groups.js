@@ -217,4 +217,71 @@ router.post("/:id/season", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+
+// ---- season competitions: the group's long game --------------------------
+// Standings from rounds posted to the group inside the window. basis is
+// stableford (net by construction — handicap is in the points). Modes:
+// best_n (top N rounds count) or cumulative (they all do).
+async function compStandings(comp) {
+  const { rows } = await query(
+    `SELECT r.player_clerk_id AS clerk_id, r.player_name, r.stableford, r.posted_at
+       FROM group_posts gp JOIN rounds r ON r.id = gp.round_id
+      WHERE gp.group_id = $1 AND gp.kind = 'round' AND r.posted_at IS NOT NULL
+        AND r.posted_at::date >= $2 AND ($3::date IS NULL OR r.posted_at::date <= $3)
+        AND r.stableford IS NOT NULL`,
+    [comp.group_id, comp.starts_on, comp.ends_on]);
+  const by = {};
+  for (const r of rows) {
+    const k = r.clerk_id || r.player_name;
+    (by[k] ||= { name: r.player_name, scores: [] }).scores.push(Number(r.stableford));
+  }
+  const mode = comp.scoring?.mode === "cumulative" ? "cumulative" : "best_n";
+  const n = Math.min(40, Math.max(1, Math.round(Number(comp.scoring?.n)) || 10));
+  return Object.values(by).map((p) => {
+    const sorted = [...p.scores].sort((a, b) => b - a);
+    const counted = mode === "cumulative" ? sorted : sorted.slice(0, n);
+    return { name: p.name, points: counted.reduce((a, b) => a + b, 0),
+             rounds: p.scores.length, counted: counted.length };
+  }).sort((a, b) => b.points - a.points);
+}
+
+router.get("/:id/comps", async (req, res, next) => {
+  try {
+    const me = await myMembership(req.params.id, req);
+    if (!me) return res.status(403).json({ error: "Not a member of this group" });
+    const { rows: comps } = await query(
+      `SELECT * FROM group_comps WHERE group_id = $1 AND ended_at IS NULL ORDER BY created_at`, [req.params.id]);
+    const out = [];
+    for (const c of comps) out.push({ ...c, standings: await compStandings(c) });
+    res.json(out);
+  } catch (e) { next(e); }
+});
+
+router.post("/:id/comps", async (req, res, next) => {
+  try {
+    const me = await myMembership(req.params.id, req);
+    if (!me) return res.status(403).json({ error: "Not a member of this group" });
+    const { name, scoring, startsOn, endsOn } = req.body || {};
+    if (!name || typeof name !== "string") return res.status(400).json({ error: "Give the competition a name" });
+    const mode = scoring?.mode === "cumulative" ? "cumulative" : "best_n";
+    const cfg = { mode, basis: "stableford" };
+    if (mode === "best_n") cfg.n = Math.min(40, Math.max(1, Math.round(Number(scoring?.n)) || 10));
+    const { rows } = await query(
+      `INSERT INTO group_comps (group_id, name, starts_on, ends_on, scoring, created_by)
+       VALUES ($1,$2,COALESCE($3::date, CURRENT_DATE),$4::date,$5,$6) RETURNING *`,
+      [req.params.id, name.slice(0, 80), startsOn || null, endsOn || null, JSON.stringify(cfg), req.userId]);
+    res.json(rows[0]);
+  } catch (e) { next(e); }
+});
+
+router.delete("/:id/comps/:compId", async (req, res, next) => {
+  try {
+    const me = await myMembership(req.params.id, req);
+    if (!me) return res.status(403).json({ error: "Not a member of this group" });
+    await query(`UPDATE group_comps SET ended_at = now() WHERE id = $1 AND group_id = $2 AND created_by = $3`,
+      [req.params.compId, req.params.id, req.userId]);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
 export default router;
