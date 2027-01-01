@@ -178,6 +178,7 @@ const INTENT_PROMPT = `You turn a golfer's request into ONE JSON action for the 
 Actions:
   {"action":"create_tournament","name":str?,"teamA":str?,"teamB":str?,"days":[{"scoring":"match"|"stroke","format":"singles"|"scramble","count":int?}]?}
   {"action":"quick_round","courseQuery":str?}   // start a solo round, optionally naming a course
+  {"action":"create_season","name":str,"mode":"best_n"|"cumulative","n":int?,"endsOn":str?}  // a season-long league in a group: "annual stableford with the boys, best 10 rounds count"
   {"action":"set_goal","title":str,"metric":"handicap"|"three_putts"|"doubles"|"fairways"|"penalties"|"putts"|"custom","target":number?,"direction":"under"|"over"|"reach","horizon":str?}  // "I want to be a 3 handicap by December"
   {"action":"join","code":"12345"}              // 5-digit code to play
   {"action":"watch","code":"12345"}             // 5-digit code to watch
@@ -225,7 +226,7 @@ router.post("/intent", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-const ACTIONS = ["create_tournament", "quick_round", "join", "watch", "open_groups", "set_goal", "none"];
+const ACTIONS = ["create_tournament", "quick_round", "join", "watch", "open_groups", "set_goal", "create_season", "none"];
 function sanitizeAction(parsed) {
   if (!parsed || !ACTIONS.includes(parsed.action)) return null;
   const out = { action: parsed.action };
@@ -239,6 +240,12 @@ function sanitizeAction(parsed) {
         format: d?.format === "scramble" ? "scramble" : "singles",
         count: Number.isFinite(Number(d?.count)) ? Math.min(40, Math.max(1, Math.round(Number(d.count)))) : undefined,
       }));
+  } else if (parsed.action === "create_season") {
+    if (typeof parsed.name !== "string" || !parsed.name.trim()) return null;
+    out.name = parsed.name.slice(0, 80);
+    out.mode = parsed.mode === "cumulative" ? "cumulative" : "best_n";
+    if (Number.isFinite(Number(parsed.n))) out.n = Math.min(40, Math.max(1, Math.round(Number(parsed.n))));
+    if (typeof parsed.endsOn === "string") out.endsOn = parsed.endsOn.slice(0, 20);
   } else if (parsed.action === "set_goal") {
     if (typeof parsed.title !== "string" || !parsed.title.trim()) return null;
     out.title = parsed.title.slice(0, 120);
@@ -265,6 +272,7 @@ const CONVERSE_PROMPT = (persona, draft) => `You are cAddi (spoken "caddy"), the
 
 Possible actions (exactly one per conversation):
   create_tournament: fields name?, teamA?, teamB?, days:[{scoring:"match"|"stroke", format:"singles"|"scramble", count?:int}] (1-7 days; days REQUIRED before complete)
+  create_season: fields name, mode ("best_n"|"cumulative"), n (how many rounds count, default 10), endsOn? (YYYY-MM-DD) — ask which rule they want and how many rounds should count before complete
   set_goal: fields title (their words), metric ("handicap"|"three_putts"|"doubles"|"fairways"|"penalties"|"putts"|"custom"), target (number), direction ("under"|"over"|"reach"), horizon? — when the goal is an OUTCOME (a handicap), say which process numbers get them there and offer those as extra goals, one at a time
   quick_round: fields courseQuery? (a solo round; nothing required)
   join {code} / watch {code}: 5-digit codes only, never invented
