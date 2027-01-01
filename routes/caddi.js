@@ -153,8 +153,43 @@ router.post("/intent", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---- voice out: cAddi speaks ----------------------------------------------
+// Short reply text -> audio (mpeg) via ElevenLabs. Key + voice live in Render
+// env (CADDI_TTS_KEY / CADDI_VOICE_ID); the voice is swappable without a
+// deploy. Low-latency model by default; ~1 credit per character spoken.
+const TTS_KEY = () => process.env.CADDI_TTS_KEY;
+const VOICE_ID = () => process.env.CADDI_VOICE_ID;
+const TTS_MODEL = () => process.env.CADDI_TTS_MODEL || "eleven_flash_v2_5";
+
+router.post("/speak", async (req, res, next) => {
+  try {
+    if (!TTS_KEY() || !VOICE_ID()) return res.status(503).json({ error: "cAddi's voice isn't configured — set CADDI_TTS_KEY and CADDI_VOICE_ID" });
+    const text = String(req.body?.text || "").trim().slice(0, 450);
+    if (!text) return res.status(400).json({ error: "Nothing to say" });
+    const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID()}?output_format=mp3_22050_32`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "xi-api-key": TTS_KEY() },
+      body: JSON.stringify({
+        text,
+        model_id: TTS_MODEL(),
+        voice_settings: { stability: 0.45, similarity_boost: 0.8 },
+      }),
+    });
+    if (!r.ok) {
+      const err = await r.text().catch(() => "");
+      console.error("[caddi/speak] upstream", r.status, err.slice(0, 200));
+      return res.status(502).json({ error: "Lost my voice for a second — try again" });
+    }
+    res.setHeader("content-type", "audio/mpeg");
+    res.setHeader("cache-control", "no-store");
+    const buf = Buffer.from(await r.arrayBuffer());
+    console.log(`[caddi/speak] user=${req.userId} chars=${text.length} bytes=${buf.length}`);
+    res.end(buf);
+  } catch (e) { next(e); }
+});
+
 router.get("/status", (req, res) => {
-  res.json({ configured: !!KEY(), model: MODEL() });
+  res.json({ configured: !!KEY(), model: MODEL(), voice: !!(TTS_KEY() && VOICE_ID()) });
 });
 
 export default router;
