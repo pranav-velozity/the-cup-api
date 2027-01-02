@@ -43,7 +43,7 @@ app.use(morgan("tiny"));
 app.use(clerkMiddleware());
 
 app.get("/health", (req, res) =>
-  res.json({ ok: true, service: "the-cup-api", version: "v5.3.2-nothink", time: new Date().toISOString() })
+  res.json({ ok: true, service: "the-cup-api", version: "v5.4-compbrain", time: new Date().toISOString() })
 );
 
 // Public client config (the VAPID public key the browser needs to subscribe).
