@@ -34,7 +34,12 @@ async function callClaude(payload) {
   let r = await post({ ...payload, thinking: { type: "disabled" } });
   if (r.status === 400) {
     const peek = await r.clone().json().catch(() => ({}));
-    if (JSON.stringify(peek).includes("thinking")) r = await post(payload);
+    if (JSON.stringify(peek).includes("thinking")) {
+      // this model won't switch thinking off — bound it instead and leave
+      // real room for the answer after the reasoning
+      console.warn("[caddi] thinking cannot be disabled — bounding it");
+      r = await post({ ...payload, max_tokens: Math.max(payload.max_tokens || 0, 1024 + 600), thinking: { type: "enabled", budget_tokens: 1024 } });
+    }
   }
   return r;
 }
