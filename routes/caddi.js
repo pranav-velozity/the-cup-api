@@ -22,6 +22,23 @@ router.use(requireAuth);
 const KEY = () => process.env.CADDI_LLM_KEY || process.env.ANTHROPIC_API_KEY;
 const MODEL = () => process.env.CADDI_MODEL || "claude-haiku-5-5";
 
+// One door to the brain. cAddi speaks, it doesn't ruminate: thinking is
+// disabled so short caps can't be swallowed by reasoning tokens. If an
+// upstream ever rejects the knob, retry once without it.
+async function callClaude(payload) {
+  const post = (body) => fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": KEY(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let r = await post({ ...payload, thinking: { type: "disabled" } });
+  if (r.status === 400) {
+    const peek = await r.clone().json().catch(() => ({}));
+    if (JSON.stringify(peek).includes("thinking")) r = await post(payload);
+  }
+  return r;
+}
+
 const PERSONA = {
   classic: `You are cAddi (spoken "caddy"), the player's golf caddie inside the cAddi app.
 Be a real caddie: confident, brief, specific. Lead with the number or the club call; add reasoning
@@ -66,17 +83,13 @@ router.post("/debrief", async (req, res, next) => {
       holesPlayed: r.holes_played, stats: st, goals,
     };
     const persona = p === "classic" ? "classic" : "needle";
-    const resp = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "x-api-key": KEY(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({
+    const resp = await callClaude({
         model: MODEL(), max_tokens: 400,
         system: `${PERSONA[persona]}\n\nThis is the POST-ROUND DEBRIEF — the walk to the car park. Reply with ONLY JSON:
 {"headline": str (<=12 words, the round in one line), "cost": str (<=20 words, the one thing that cost most, from the stats), "goals": [{"title": str, "note": str (<=12 words, how today moved it)}] (only goals the data speaks to, max 3), "one_thing": str (<=18 words, the single thing to work on before next round)}
 Honest, specific, numbers from the data only. ${persona === "needle" ? "One dry line allowed in the headline." : ""}\n\nThe round (JSON): ${JSON.stringify(ctx)}`,
         messages: [{ role: "user", content: "(the round just got posted)" }],
-      }),
-    });
+      });
     const d = await resp.json();
     if (!resp.ok) return res.status(502).json({ error: "cAddi upstream", detail: d?.error?.message });
     let out = null;
@@ -97,15 +110,11 @@ router.post("/nudge", async (req, res, next) => {
     const guide = NUDGE_GUIDE[trigger];
     if (!guide) return res.status(400).json({ error: "unknown trigger" });
     const persona = p === "classic" ? "classic" : "needle";
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "x-api-key": KEY(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({
+    const r = await callClaude({
         model: MODEL(), max_tokens: 440,
         system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nThis is a PROACTIVE moment — the player did not ask. ${guide} HARD LIMIT: one line, at most 20 words, no questions.\n\nLive context from the app (JSON): ${JSON.stringify(context || {})}`,
         messages: [{ role: "user", content: "(the moment just happened — your one line)" }],
-      }),
-    });
+      });
     const d = await r.json();
     if (!r.ok) return res.status(502).json({ error: "cAddi upstream", detail: d?.error?.message });
     const say = (d.content?.[0]?.text || "").trim();
@@ -147,20 +156,12 @@ router.post("/chat", async (req, res, next) => {
       context = JSON.stringify(req.body.context).slice(0, 6000);
     }
 
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": KEY(),
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
+    const r = await callClaude({
         model: MODEL(),
         max_tokens: 440,
         system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nLive context from the app (JSON): ${context || "none provided"}`,
         messages,
-      }),
-    });
+      });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
       console.error("[caddi] upstream", r.status, JSON.stringify(body).slice(0, 300));
@@ -206,14 +207,10 @@ router.post("/intent", async (req, res, next) => {
     if (!KEY())
       return res.status(503).json({ error: "cAddi's brain isn't configured — set CADDI_LLM_KEY in the server environment" });
 
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": KEY(), "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({
+    const r = await callClaude({
         model: MODEL(), max_tokens: 220, system: INTENT_PROMPT,
         messages: [{ role: "user", content: text }],
-      }),
-    });
+      });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
       console.error("[caddi/intent] upstream", r.status, JSON.stringify(body).slice(0, 200));
@@ -310,11 +307,7 @@ router.post("/converse", async (req, res, next) => {
 
     const persona = req.body?.persona === "classic" ? "classic" : "needle";
     const draft = JSON.stringify(req.body?.draft && typeof req.body.draft === "object" ? req.body.draft : {}).slice(0, 2000);
-    const r = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": KEY(), "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: MODEL(), max_tokens: 380, system: CONVERSE_PROMPT(persona, draft), messages }),
-    });
+    const r = await callClaude({ model: MODEL(), max_tokens: 380, system: CONVERSE_PROMPT(persona, draft), messages });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
       console.error("[caddi/converse] upstream", r.status, JSON.stringify(body).slice(0, 200));
