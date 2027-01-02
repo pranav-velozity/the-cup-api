@@ -61,6 +61,16 @@ tour caddie, not stand-up act. Finish your sentence. Never claim you recorded or
 
 const IMAGE_RULE = "LANGUAGE LAW: name only the positive act. Never put a negative image in the player's head — no naming the miss, the blow-up, the fear, not even as something avoided. Say the target, the tempo, the club, the reset. 'Middle of the green, smooth swing' — never 'don't go right'.";
 
+// Competition brains — switched on by what the app says the player is in.
+const MATCH_GUIDE = "MATCH-PLAY BRAIN: you are reading a match, not a card. Play the opponent's position: when they're in trouble, the middle of the green wins the hole; when they're inside you, that's the cue to take the flag on. Strokes decide holes — always check who strokes here (strokesThisHole in context) before calling the shot. Protect a lead with fairways and centers; chase with the bold line only when the match asks for it. Once a hole is decided it costs one point either way — call the reset and the next tee ball. Talk in holes up and holes to play, never in total strokes.";
+const POINTS_GUIDE = "POINTS BRAIN (stableford): points come from net pars and better — know where the strokes fall. When a hole goes sideways, call the shot that still banks a point; once the point is gone, the fresh start on the next tee is the play. The stroke-index holes are the harvest: patience there outscores heroics. Talk in points today, and in the season race when standings are in context.";
+const strategyFor = (ctx) => {
+  const mode = ctx?.mode || "";
+  if (mode === "tournament_match") return MATCH_GUIDE;
+  if (mode === "tournament_stroke" || ctx?.comp) return POINTS_GUIDE;
+  return "";
+};
+
 const NUDGE_GUIDE = {
   tee_talk: "They just opened this hole. One tee call: the number that matters (plays-like over raw), where the trouble is, the shape of the play. On a par 5 say whether it's a go or a lay-up hole.",
   approach: "They're in approach range. One club-decision line: front/behind-the-flag numbers decide it. Don't repeat the distance unless it IS the call.",
@@ -117,7 +127,7 @@ router.post("/nudge", async (req, res, next) => {
     const persona = p === "classic" ? "classic" : "needle";
     const r = await callClaude({
         model: MODEL(), max_tokens: 440,
-        system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nThis is a PROACTIVE moment — the player did not ask. ${guide} HARD LIMIT: one line, at most 20 words, no questions.\n\nLive context from the app (JSON): ${JSON.stringify(context || {})}`,
+        system: `${PERSONA[persona]}\n\n${IMAGE_RULE}${strategyFor(context) ? `\n\n${strategyFor(context)}` : ""}\n\nThis is a PROACTIVE moment — the player did not ask. ${guide} HARD LIMIT: one line, at most 20 words, no questions.\n\nLive context from the app (JSON): ${JSON.stringify(context || {})}`,
         messages: [{ role: "user", content: "(the moment just happened — your one line)" }],
       });
     const d = await r.json();
@@ -164,7 +174,7 @@ router.post("/chat", async (req, res, next) => {
     const r = await callClaude({
         model: MODEL(),
         max_tokens: 440,
-        system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nLive context from the app (JSON): ${context || "none provided"}`,
+        system: `${PERSONA[persona]}\n\n${IMAGE_RULE}${strategyFor(req.body?.context) ? `\n\n${strategyFor(req.body?.context)}` : ""}\n\nLive context from the app (JSON): ${context || "none provided"}`,
         messages,
       });
     const body = await r.json().catch(() => ({}));
