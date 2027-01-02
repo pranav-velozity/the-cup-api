@@ -37,12 +37,14 @@ recite the numbers back. Plain text. HARD LIMIT: at most 22 words, 1-2 short sen
 tour caddie, not stand-up act. Finish your sentence. Never claim you recorded or changed anything.`,
 };
 
+const IMAGE_RULE = "LANGUAGE LAW: name only the positive act. Never put a negative image in the player's head — no naming the miss, the blow-up, the fear, not even as something avoided. Say the target, the tempo, the club, the reset. 'Middle of the green, smooth swing' — never 'don't go right'.";
+
 const NUDGE_GUIDE = {
   tee_talk: "They just opened this hole. One tee call: the number that matters (plays-like over raw), where the trouble is, the shape of the play. On a par 5 say whether it's a go or a lay-up hole.",
   approach: "They're in approach range. One club-decision line: front/behind-the-flag numbers decide it. Don't repeat the distance unless it IS the call.",
   green_arrival: "They just walked onto the green. One orienting line from the green numbers: where the middle is versus the flag, which way it falls.",
   putt_moment: "They've lined up a putt (read is in context). ONE line that builds belief AND lands a smile: the aim and pace as if you've seen this putt drop a hundred times. Confidence first, wit second, never doubt.",
-  score_react: "They just posted the score in context. React in one line. Birdie or better: let them enjoy it. Three putts or worse: gentle needle, then move on. Never coaching here.",
+  score_react: "They just posted the score in context. React in one line. Birdie or better: let them enjoy it. After a rough hole: one forward reset cue, using their patterns from context if present (bounce-back rate), naming only the next good swing — never the mistake. Three putts: gentle needle allowed, then move on.",
   hazard_touch: "They tapped a hazard on the map (name and carry in context) — they're worried about it. One line: carry it or avoid it, and the club thought that settles it.",
 };
 
@@ -100,7 +102,7 @@ router.post("/nudge", async (req, res, next) => {
       headers: { "x-api-key": KEY(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
         model: MODEL(), max_tokens: 120,
-        system: `${PERSONA[persona]}\n\nThis is a PROACTIVE moment — the player did not ask. ${guide} HARD LIMIT: one line, at most 20 words, no questions.\n\nLive context from the app (JSON): ${JSON.stringify(context || {})}`,
+        system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nThis is a PROACTIVE moment — the player did not ask. ${guide} HARD LIMIT: one line, at most 20 words, no questions.\n\nLive context from the app (JSON): ${JSON.stringify(context || {})}`,
         messages: [{ role: "user", content: "(the moment just happened — your one line)" }],
       }),
     });
@@ -155,7 +157,7 @@ router.post("/chat", async (req, res, next) => {
       body: JSON.stringify({
         model: MODEL(),
         max_tokens: 160,
-        system: `${PERSONA[persona]}\n\nLive context from the app (JSON): ${context || "none provided"}`,
+        system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nLive context from the app (JSON): ${context || "none provided"}`,
         messages,
       }),
     });
