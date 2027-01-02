@@ -101,7 +101,7 @@ router.post("/nudge", async (req, res, next) => {
       method: "POST",
       headers: { "x-api-key": KEY(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
-        model: MODEL(), max_tokens: 120,
+        model: MODEL(), max_tokens: 440,
         system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nThis is a PROACTIVE moment — the player did not ask. ${guide} HARD LIMIT: one line, at most 20 words, no questions.\n\nLive context from the app (JSON): ${JSON.stringify(context || {})}`,
         messages: [{ role: "user", content: "(the moment just happened — your one line)" }],
       }),
@@ -156,7 +156,7 @@ router.post("/chat", async (req, res, next) => {
       },
       body: JSON.stringify({
         model: MODEL(),
-        max_tokens: 160,
+        max_tokens: 440,
         system: `${PERSONA[persona]}\n\n${IMAGE_RULE}\n\nLive context from the app (JSON): ${context || "none provided"}`,
         messages,
       }),
@@ -169,6 +169,10 @@ router.post("/chat", async (req, res, next) => {
     const reply = (body.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
     const usage = body.usage || {};
     console.log(`[caddi] user=${req.userId} persona=${persona} in=${usage.input_tokens ?? "?"} out=${usage.output_tokens ?? "?"}`);
+    if (!reply) {
+      console.error("[caddi] empty reply — content types:", JSON.stringify((body.content || []).map((b) => b.type)));
+      return res.status(502).json({ error: "cAddi lost its train of thought — try again" });
+    }
     res.json({ reply, persona });
   } catch (e) { next(e); }
 });
